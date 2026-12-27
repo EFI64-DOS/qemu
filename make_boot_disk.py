@@ -1,12 +1,15 @@
 """Create a new dual-firmware disk image without mounting or editing the ESP."""
 import argparse
+import os
+import subprocess
+import tempfile
 import plistlib
 from pathlib import Path
 from struct import pack, pack_into
 
 SECTOR = 512
 START = 2048
-SIZE = 65536
+SIZE = 32768
 FAT = 128
 # The BIOS reads 48 sectors after the boot sector (see legacy/bios.asm).
 # Reserve the same space inside the volume for partition-relative USB boot.
@@ -53,11 +56,11 @@ def validate_text(text, limit):
 def validate_path(path):
     validate_text(path, 255)
     if (not path.startswith("/") or any(c in '\\:*?"|' for c in path) or
-            any(not part or part.endswith((" ", ".")) for part in path[1:].split("/"))):
-        raise ValueError("Expected an absolute FAT path")
+            any(not part or len(part) > 55 or part.endswith((" ", ".")) for part in path[1:].split("/"))):
+        raise ValueError("Expected an absolute EFS path")
 
 
-def boot_tree(efi, kernel, config):
+def boot_tree(efi, config):
     settings = plistlib.loads(config)
     if not isinstance(settings, dict) or not {"KernelPath"} <= set(settings) <= {"KernelPath", "Entries"}:
         raise ValueError("Expected KernelPath and optional Entries")
@@ -84,32 +87,87 @@ def boot_tree(efi, kernel, config):
     if len(xml) > 4096:
         raise ValueError("Serialized blcfg.plist exceeds 4096 bytes")
     root = {"EFI": {"BOOT": {"BOOTX64.EFI": efi}}, "blcfg.plist": xml}
-    folder = root
-    parts = path[1:].split("/")
-    for i, name in enumerate(parts):
-        key = next((k for k in folder if k.upper() == name.upper()), name)
-        if i == len(parts)-1:
-            if key in folder:
-                raise ValueError("Kernel path conflicts with a boot file or directory")
-            folder[key] = kernel
-        else:
-            folder = folder.setdefault(key, {})
-            if not isinstance(folder, dict):
-                raise ValueError("Kernel path traverses a file")
-    return root
+    return root, path
 
 
-def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, iso=False):
+def installation_list(paths, manifest):
+    """Resolve the media profile against the exact EFS names being packaged."""
+    validate_text(paths[0], 253)
+    lines = [paths[0]]
+    seen = {paths[0].upper(), "/INSTALL.LST"}
+    if manifest is None:
+        profile = ["+ " + p for p in paths[1:]]
+    else:
+        profile = manifest.read_text(encoding="ascii").splitlines()
+    for line in profile:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        optional = line.startswith("?")
+        if optional:
+            line = line[1:]
+        if line[:2] not in ("+ ", "- ", "! "):
+            raise ValueError(f"Expected +, - or ! before installer path: {line}")
+        path = line[2:]
+        validate_path(path)
+        if path.upper() in seen:
+            raise ValueError(f"Duplicate installation path {path}")
+        seen.add(path.upper())
+        if path not in paths:
+            if optional:
+                continue
+            raise ValueError(f"Missing installer input {path}")
+        lines.append(line)
+    result = ("\n".join(lines) + "\n").encode("ascii")
+    if len(lines) > 31 or len(result) > 4096 or any(len(line) > 255 for line in lines):
+        raise ValueError("Installation list exceeds installer limits")
+    return result
+
+
+def kernel_volume(tool, path, kernel, blocks, files, manifest=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        image = Path(tmp) / "kernel.efs"
+        source = Path(tmp) / "kernel"
+        source.write_bytes(kernel)
+        subprocess.run([tool, "mkfs", image, str(blocks), "256"], check=True)
+        directory = ""
+        for part in path[1:].split("/")[:-1]:
+            directory += "/" + part
+            subprocess.run([tool, "mkdir", image, directory], check=True)
+        subprocess.run([tool, "put", image, source, path], check=True)
+        paths = [path]
+        for name, contents in files.items():
+            if contents is None:
+                continue
+            if name.upper() in {p[1:].upper() for p in paths} or name.upper() == "INSTALL.LST":
+                raise ValueError(f"Duplicate system file {name}")
+            validate_path("/" + name)
+            source.write_bytes(contents)
+            subprocess.run([tool, "put", image, source, "/" + name], check=True)
+            paths.append("/" + name)
+        source.write_bytes(installation_list(paths, manifest))
+        subprocess.run([tool, "put", image, source, "/INSTALL.LST"], check=True)
+        # The loaders pass this volume identifier to the kernel to select C:.
+        with image.open("r+b") as f:
+            f.seek(64)
+            f.write(pack("<I", int.from_bytes(os.urandom(4), "little") or 1))
+        return image.read_bytes()
+
+
+def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, iso=False, efsctl="efsctl", apps=None, manifest=None):
     if (len(loader) > RESERVED * SECTOR or loader[432:440] != b"EFI64BL1" or
             loader[510:516] != b"\x55\xaaE64S" or any(loader[3:90])):
         raise ValueError("Invalid BIOS loader")
     # The EFI El Torito catalog has a 16-bit sector count.
-    size = 32768 if iso else SIZE
+    size = SIZE
     disk = bytearray((START + size) * SECTOR)
     disk[:len(loader)] = loader
     pack_into("<B3sB3sII", disk, 446, 0x80, b"\x20\x21\0", 0xef,
               b"\xfe\xff\xff", START, size)
+    blocks = 3072 if iso else 8192
+    pack_into("<B3sB3sII", disk, 462, 0, bytes(3), 0xea, bytes(3), START+size, blocks*8)
     volume = memoryview(disk)[START * SECTOR:]
+    pack_into("<4sII", volume, 446, b"EFS1", size, blocks)
     # USB firmware may start the active partition directly. Use the same
     # jump and first-stage code as the MBR, without its partition table.
     volume[:432] = loader[:432]
@@ -117,8 +175,8 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, i
     volume[SECTOR:len(loader)] = loader[SECTOR:]
     pack_into("<3s8sHBHBHHBHHHII3BI11s8s", volume, 0,
               loader[:3], b"EFI64DOS", SECTOR, 2, RESERVED, 2, 512,
-              size if iso else 0, 0xf8, FAT, 63, 255, 0 if iso else START,
-              0 if iso else size, 0x80, 0, 0x29,
+              size, 0xf8, FAT, 63, 255, 0 if iso else START,
+              0, 0x80, 0, 0x29,
               0x45464936, b"EFI64-DOS  ", b"FAT16   ")
     volume[510:512] = b"\x55\xaa"
     fat = bytearray(FAT * SECTOR)
@@ -160,35 +218,37 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, i
         volume[start:start + len(entries)] = entries
         return cluster
 
-    root = boot_tree(efi, kernel, config)
-    files = {"HELLO.EXE": hello, "SKETCH.EXE": sketch, "AUTOEXEC.BAT": autoexec}
-    for program, contents in files.items():
-        if contents is None or iso:
-            continue
-        if any(name.upper() == program for name in root):
-            raise ValueError(f"Kernel path conflicts with {program}")
-        root[program] = contents
+    root, path = boot_tree(efi, config)
+    files = {"AUTOEXEC.BAT": autoexec, "HELLO.EXE": hello, "SKETCH.EXE": sketch}
+    for app in apps or []:
+        if files.get(app.name) is not None:
+            raise ValueError(f"Duplicate application {app.name}")
+        files[app.name] = app.read_bytes()
+    efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest)
     directory(root, is_root=True)
     for sector in (RESERVED, RESERVED + FAT):
         volume[sector * SECTOR:(sector + FAT) * SECTOR] = fat
     if iso:
         from make_boot_iso import build_iso
-        return build_iso(volume, RESERVED, files)
-    return disk
+        return build_iso(bytes(volume) + efs, RESERVED, {})
+    return disk + efs
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("loader", "efi", "kernel", "config", "output"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--app", type=Path, action="append")
     parser.add_argument("--hello", type=Path)
     parser.add_argument("--sketch", type=Path)
     parser.add_argument("--autoexec", type=Path)
     parser.add_argument("--iso", action="store_true")
+    parser.add_argument("--efsctl", default="efsctl")
     args = parser.parse_args()
     image = build(*(p.read_bytes() for p in (args.loader, args.efi, args.kernel, args.config)),
                   hello=args.hello.read_bytes() if args.hello else None,
                   sketch=args.sketch.read_bytes() if args.sketch else None,
                   autoexec=(args.autoexec.read_bytes() or None) if args.autoexec else None,
-                  iso=args.iso)
+                  iso=args.iso, efsctl=args.efsctl, apps=args.app, manifest=args.manifest)
     args.output.write_bytes(image)

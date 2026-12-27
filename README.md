@@ -1,6 +1,6 @@
 # EFI64-DOS Boot image tools
 
-The [disk builder](make_boot_disk.py) packages a FAT16 boot disk. The [ISO builder](make_boot_iso.py) adds BIOS and UEFI El Torito entries. Local guest files in `esp/`, firmware, and generated images are excluded from this repository.
+The [disk builder](make_boot_disk.py) packages a FAT16 ESP and a separate EFS1 system partition. The generated MBR uses type `0xEA` for EFS, beginning at LBA 34816. The disk and ISO targets build the host `efsctl` tool from the sibling [efs](https://github.com/EFI64-DOS/efs) checkout. When running the Python builder directly, pass `--efsctl /path/to/efsctl` or put it on PATH. The [ISO builder](make_boot_iso.py) adds BIOS and UEFI El Torito entries. Local guest files in `esp/`, firmware, and generated images are excluded from this repository.
 
 ## Workspace build
 
@@ -11,6 +11,12 @@ cmake -S system -B cmake-build-debug -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/system/x86_64-efi-toolchain.cmake"
 cmake --build cmake-build-debug --target bootdisk bootiso -j4
 ```
+
+## Check EFS in QEMU
+
+Boot a copy of `efi64dos.img` without snapshot mode. Select the DOS prompt. Verify that `dir C:\` lists `KERNEL.EXE` and the bundled programs. Run `copy C:\AUTOEXEC.BAT C:\CHECK.TXT`, restart the same disk, then run `type C:\CHECK.TXT`. The ESP should contain only `EFI/BOOT/BOOTX64.EFI` and `blcfg.plist`. Stop the VM before using [efsfuse](https://github.com/EFI64-DOS/efs#mount-an-image-with-fuse).
+
+The ISO exposes its embedded EFS volume as read-only `C:`. See the [installer guide](https://github.com/EFI64-DOS/system#install-efi64-dos) for a QEMU installation on a second disk.
 
 ## License
 
