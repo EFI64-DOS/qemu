@@ -1,0 +1,8 @@
+# Publish only image builders and repository metadata.
+/*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/make_boot_disk.py
+!/make_boot_iso.py
+!/README.md
