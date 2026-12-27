@@ -106,14 +106,17 @@ def installation_list(paths, manifest):
         optional = line.startswith("?")
         if optional:
             line = line[1:]
-        if line[:2] not in ("+ ", "- ", "! "):
-            raise ValueError(f"Expected +, - or ! before installer path: {line}")
+        if line[:2] not in ("+ ", "- ", "! ", "@ "):
+            raise ValueError(f"Expected +, -, @ or ! before installer path: {line}")
         path = line[2:]
         validate_path(path)
         if path.upper() in seen:
             raise ValueError(f"Duplicate installation path {path}")
         seen.add(path.upper())
-        if path not in paths:
+        if line.startswith("@ "):
+            if path in paths or optional:
+                raise ValueError(f"Remote entry must be absent from the medium: {path}")
+        elif path not in paths:
             if optional:
                 continue
             raise ValueError(f"Missing installer input {path}")
