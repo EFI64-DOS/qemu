@@ -128,6 +128,10 @@ def installation_list(paths, manifest):
         if line[:2] not in ("+ ", "- ", "! ", "@ "):
             raise ValueError(f"Expected +, -, @ or ! before installer path: {line}")
         path = line[2:]
+        # Accept root-level app names in older local media profiles.
+        if path.upper().endswith(".EXE") and path.count("/") == 1 and path.startswith("/"):
+            path = "/bin" + path
+            line = line[:2] + path
         validate_path(path)
         if path.upper() in seen:
             raise ValueError(f"Duplicate installation path {path}")
@@ -245,13 +249,14 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, i
         return cluster
 
     root, path = boot_tree(efi, config)
-    files = {"AUTOEXEC.BAT": autoexec, "HELLO.EXE": hello, "SKETCH.EXE": sketch}
+    files = {"AUTOEXEC.BAT": autoexec, "bin/HELLO.EXE": hello, "bin/SKETCH.EXE": sketch}
     files.update(dict.fromkeys((p[1:] for p in busybox_paths()), shell.read_bytes()))
     files["usr/bin/SETUP.EXE"] = setup.read_bytes()
     for app in apps or []:
-        if files.get(app.name) is not None:
+        name = "bin/" + app.name if app.suffix.lower() == ".exe" else app.name
+        if files.get(name) is not None:
             raise ValueError(f"Duplicate application {app.name}")
-        files[app.name] = app.read_bytes()
+        files[name] = app.read_bytes()
     efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest)
     directory(root, is_root=True)
     for sector in (RESERVED, RESERVED + FAT):
