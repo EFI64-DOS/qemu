@@ -1,6 +1,7 @@
 """Create a new dual-firmware disk image without mounting or editing the ESP."""
 import argparse
 import os
+import re
 import subprocess
 import tempfile
 import plistlib
@@ -90,13 +91,31 @@ def boot_tree(efi, config):
     return root, path
 
 
+def busybox_paths():
+    config = Path(__file__).resolve().parents[1] / "busybox/include/applets.def"
+    paths = ["/bin/busybox.exe"]
+    for line in config.read_text(encoding="ascii").splitlines():
+        match = re.fullmatch(r'APPLET\("([a-z0-9]+)", \w+\)', line)
+        if not match:
+            raise ValueError(f"Invalid BusyBox applet: {line}")
+        paths.append(f"/bin/{match[1]}.exe")
+    if "/bin/sh.exe" not in paths or len(set(paths)) != len(paths):
+        raise ValueError("BusyBox requires sh and unique applet names")
+    return paths
+
+
 def installation_list(paths, manifest):
     """Resolve the media profile against the exact EFS names being packaged."""
     validate_text(paths[0], 253)
     lines = [paths[0]]
     seen = {paths[0].upper(), "/INSTALL.LST"}
+    lines.extend(["! BusyBox", "! /usr/bin/SETUP.EXE"])
+    for required in busybox_paths() + ["/usr/bin/SETUP.EXE"]:
+        if required not in paths:
+            raise ValueError(f"Missing system program {required}")
+        seen.add(required.upper())
     if manifest is None:
-        profile = ["+ " + p for p in paths[1:]]
+        profile = ["+ " + p for p in paths[1:] if p.upper() not in seen]
     else:
         profile = manifest.read_text(encoding="ascii").splitlines()
     for line in profile:
@@ -133,10 +152,14 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest=None):
         source = Path(tmp) / "kernel"
         source.write_bytes(kernel)
         subprocess.run([tool, "mkfs", image, str(blocks), "256"], check=True)
+        directories = ["/tmp", "/usr", "/usr/bin", "/usr/include", "/bin"]
+        for directory in directories:
+            subprocess.run([tool, "mkdir", image, directory], check=True)
         directory = ""
         for part in path[1:].split("/")[:-1]:
             directory += "/" + part
-            subprocess.run([tool, "mkdir", image, directory], check=True)
+            if directory not in directories:
+                subprocess.run([tool, "mkdir", image, directory], check=True)
         subprocess.run([tool, "put", image, source, path], check=True)
         paths = [path]
         for name, contents in files.items():
@@ -157,7 +180,7 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest=None):
         return image.read_bytes()
 
 
-def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, iso=False, efsctl="efsctl", apps=None, manifest=None):
+def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, iso=False, efsctl="efsctl", apps=None, manifest=None, *, shell, setup):
     if (len(loader) > RESERVED * SECTOR or loader[432:440] != b"EFI64BL1" or
             loader[510:516] != b"\x55\xaaE64S" or any(loader[3:90])):
         raise ValueError("Invalid BIOS loader")
@@ -223,6 +246,8 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, i
 
     root, path = boot_tree(efi, config)
     files = {"AUTOEXEC.BAT": autoexec, "HELLO.EXE": hello, "SKETCH.EXE": sketch}
+    files.update(dict.fromkeys((p[1:] for p in busybox_paths()), shell.read_bytes()))
+    files["usr/bin/SETUP.EXE"] = setup.read_bytes()
     for app in apps or []:
         if files.get(app.name) is not None:
             raise ValueError(f"Duplicate application {app.name}")
@@ -241,6 +266,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("loader", "efi", "kernel", "config", "output"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--setup", type=Path, required=True)
+    parser.add_argument("--shell", type=Path, required=True)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--app", type=Path, action="append")
     parser.add_argument("--hello", type=Path)
@@ -253,5 +280,5 @@ if __name__ == "__main__":
                   hello=args.hello.read_bytes() if args.hello else None,
                   sketch=args.sketch.read_bytes() if args.sketch else None,
                   autoexec=(args.autoexec.read_bytes() or None) if args.autoexec else None,
-                  iso=args.iso, efsctl=args.efsctl, apps=args.app, manifest=args.manifest)
+                  iso=args.iso, efsctl=args.efsctl, apps=args.app, manifest=args.manifest, shell=args.shell, setup=args.setup)
     args.output.write_bytes(image)

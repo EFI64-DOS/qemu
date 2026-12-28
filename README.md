@@ -1,6 +1,6 @@
 # EFI64-DOS Boot image tools
 
-The [disk builder](make_boot_disk.py) packages a FAT16 ESP and a separate EFS1 system partition. The generated MBR uses type `0xEA` for EFS, beginning at LBA 34816. The disk and ISO targets build the host `efsctl` tool from the sibling [efs](https://github.com/EFI64-DOS/efs) checkout. When running the Python builder directly, pass `--efsctl /path/to/efsctl` or put it on PATH. The [ISO builder](make_boot_iso.py) adds BIOS and UEFI El Torito entries. Local guest files in `esp/`, firmware, and generated images are excluded from this repository.
+The [disk builder](make_boot_disk.py) packages a FAT16 ESP and a separate EFS1 system partition. The generated MBR uses type `0xEA` for EFS, beginning at LBA 34816. The disk and ISO targets build the host `efsctl` tool from the sibling [efs](https://github.com/EFI64-DOS/efs) checkout. When running the Python builder directly, supply `--shell /path/to/sh.exe --setup /path/to/SETUP.EXE` and either pass `--efsctl /path/to/efsctl` or put efsctl on PATH. The builder installs the multicall shell under every name from the sibling `busybox/include/applets.def` plus `/bin/busybox.exe` and the maintenance program at `/usr/bin/SETUP.EXE`. The [ISO builder](make_boot_iso.py) adds BIOS and UEFI El Torito entries. Local guest files in `esp/`, firmware, and generated images are excluded from this repository.
 
 ## Workspace build
 
