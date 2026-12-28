@@ -118,6 +118,15 @@ def installation_list(paths, manifest, init_tree):
         if required not in paths:
             raise ValueError(f"Missing system program {required}")
         seen.add(required.upper())
+    if "/bin/TCC.EXE" in paths:
+        if "/usr/share/SDK-LICENSE.txt" not in paths:
+            raise ValueError("Missing SDK license")
+        seen.add("/USR/SHARE/SDK-LICENSE.TXT")
+    if "/bin/OPENSSL.EXE" in paths:
+        for lib in ("/usr/lib64/libssl.so", "/usr/lib64/libcrypto.so"):
+            if lib not in paths:
+                raise ValueError(f"Missing OpenSSL dependency {lib}")
+            seen.add(lib.upper())
     if manifest is None:
         profile = ["+ " + p for p in paths[1:] if p.upper() not in seen]
     else:
@@ -162,8 +171,8 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree):
         subprocess.run([tool, "mkfs", image, str(blocks), "256"], check=True)
         directories = ["/tmp", "/usr", "/usr/bin", "/usr/include", "/usr/lib", "/usr/lib64", "/usr/local", "/usr/local/include",
                        "/usr/local/lib", "/usr/local/lib64", "/bin"]
-        directories.extend(["/etc","/etc/runit","/etc/service","/etc/service/tty1"])
-        if "usr/share/Chicago95.icn" in files:
+        directories.extend(["/etc","/etc/ssl","/etc/ssl/certs","/etc/runit","/etc/service","/etc/service/tty1"])
+        if any(name.startswith("usr/share/") for name in files):
             directories.append("/usr/share")
         for directory in directories:
             subprocess.run([tool, "mkdir", image, directory], check=True)
@@ -199,13 +208,14 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
             loader[510:516] != b"\x55\xaaE64S" or any(loader[3:90])):
         raise ValueError("Invalid BIOS loader")
     # The EFI El Torito catalog has a 16-bit sector count.
-    # Leave 6 MiB for FAT16 and 25 MiB for EFS inside the 16-bit catalog limit.
-    size = 12288 if iso else SIZE
+    # Keep at least 4085 FAT16 data clusters. Give the remaining sectors to
+    # EFS so the development ISO can include both providers and bundled apps.
+    size = 9216 if iso else SIZE
     disk = bytearray((START + size) * SECTOR)
     disk[:len(loader)] = loader
     pack_into("<B3sB3sII", disk, 446, 0x80, b"\x20\x21\0", 0xef,
               b"\xfe\xff\xff", START, size)
-    blocks = 6400 if iso else 8192
+    blocks = (0xffff - size) // 8 if iso else 8192
     pack_into("<B3sB3sII", disk, 462, 0, bytes(3), 0xea, bytes(3), START+size, blocks*8)
     volume = memoryview(disk)[START * SECTOR:]
     pack_into("<4sII", volume, 446, b"EFS1", size, blocks)
@@ -270,9 +280,11 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
         name = "bin/" + app.name if app.suffix.lower() == ".exe" else app.name
         if app.suffix == ".h":
             name = "usr/include/" + app.name
-        elif app.suffix == ".a":
+        elif app.suffix in (".a", ".so"):
             name = "usr/lib64/" + app.name
-        if app.name == "Chicago95.icn":
+        if app.name == "ca-certificates.crt":
+            name = "etc/ssl/certs/" + app.name
+        if app.name in ("Chicago95.icn", "SDK-LICENSE.txt"):
             name = "usr/share/" + app.name
         if files.get(name) is not None:
             raise ValueError(f"Duplicate application {app.name}")

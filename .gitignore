@@ -3,6 +3,8 @@
 !/.gitignore
 !/.gitattributes
 !/LICENSE
+!/LICENSE.GPL-2.0
+!/LICENSE.GPL-3.0
 !/make_boot_disk.py
 !/make_boot_iso.py
 !/README.md
