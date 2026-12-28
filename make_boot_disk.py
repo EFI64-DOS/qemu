@@ -91,17 +91,14 @@ def boot_tree(efi, config):
     return root, path
 
 
-def busybox_paths():
-    config = Path(__file__).resolve().parents[1] / "busybox/include/applets.def"
-    paths = ["/bin/busybox.exe"]
-    for line in config.read_text(encoding="ascii").splitlines():
-        match = re.fullmatch(r'APPLET\("([a-z0-9]+)", \w+\)', line)
-        if not match:
-            raise ValueError(f"Invalid BusyBox applet: {line}")
-        paths.append(f"/bin/{match[1]}.exe")
-    if "/bin/sh.exe" not in paths or len(set(paths)) != len(paths):
-        raise ValueError("BusyBox requires sh and unique applet names")
-    return paths
+def userland_paths():
+    root = Path(__file__).resolve().parents[1]
+    commands = ["sh", "bash", "awk", "type"]
+    for catalog in ("gnu/coreutils/commands.txt", "system/utils/tools/commands.txt"):
+        commands.extend((root / catalog).read_text().splitlines())
+    if len(set(commands)) != len(commands) or not all(re.fullmatch("[a-z0-9]+", cmd) for cmd in commands):
+        raise ValueError("Invalid userland command list")
+    return [f"/bin/{cmd}.exe" for cmd in commands]
 
 
 def init_paths(tree):
@@ -113,8 +110,8 @@ def installation_list(paths, manifest, init_tree):
     validate_text(paths[0], 253)
     lines = [paths[0]]
     seen = {paths[0].upper(), "/INSTALL.LST"}
-    lines.extend(["! BusyBox", "! runit", "! /usr/bin/SETUP.EXE"])
-    for required in busybox_paths() + init_paths(init_tree) + ["/usr/bin/SETUP.EXE"]:
+    lines.extend(["! Userland", "! runit", "! /usr/bin/SETUP.EXE"])
+    for required in userland_paths() + init_paths(init_tree) + ["/usr/bin/SETUP.EXE"]:
         if required not in paths:
             raise ValueError(f"Missing system program {required}")
         seen.add(required.upper())
@@ -123,7 +120,7 @@ def installation_list(paths, manifest, init_tree):
             raise ValueError("Missing SDK license")
         seen.add("/USR/SHARE/SDK-LICENSE.TXT")
     if "/bin/OPENSSL.EXE" in paths:
-        for lib in ("/usr/lib64/libssl.so", "/usr/lib64/libcrypto.so"):
+        for lib in ("/usr/lib64/libssl.dynll", "/usr/lib64/libcrypto.dynll"):
             if lib not in paths:
                 raise ValueError(f"Missing OpenSSL dependency {lib}")
             seen.add(lib.upper())
@@ -215,7 +212,10 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
     disk[:len(loader)] = loader
     pack_into("<B3sB3sII", disk, 446, 0x80, b"\x20\x21\0", 0xef,
               b"\xfe\xff\xff", START, size)
+    # CC1 alone exceeds the usual 32 MiB developer EFS partition.
     blocks = (0xffff - size) // 8 if iso else 8192
+    if not iso and any(app.name.upper() == "CC1.EXE" for app in apps or []):
+        blocks = 24576
     pack_into("<B3sB3sII", disk, 462, 0, bytes(3), 0xea, bytes(3), START+size, blocks*8)
     volume = memoryview(disk)[START * SECTOR:]
     pack_into("<4sII", volume, 446, b"EFS1", size, blocks)
@@ -271,7 +271,7 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
 
     root, path = boot_tree(efi, config)
     files = {"bin/HELLO.EXE": hello, "bin/SKETCH.EXE": sketch}
-    files.update(dict.fromkeys((p[1:] for p in busybox_paths()), shell.read_bytes()))
+    files["bin/sh.exe"] = files["bin/bash.exe"] = shell.read_bytes()
     for item in init_paths(init_tree):
         if item.startswith("/etc/"):
             files[item[1:]] = (init_tree / item[1:]).read_bytes()
@@ -280,7 +280,7 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
         name = "bin/" + app.name if app.suffix.lower() == ".exe" else app.name
         if app.suffix == ".h":
             name = "usr/include/" + app.name
-        elif app.suffix in (".a", ".so"):
+        elif app.suffix in (".a", ".dynll", ".so"):
             name = "usr/lib64/" + app.name
         if app.name == "ca-certificates.crt":
             name = "etc/ssl/certs/" + app.name
@@ -289,6 +289,8 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
         if files.get(name) is not None:
             raise ValueError(f"Duplicate application {app.name}")
         files[name] = app.read_bytes()
+    files["bin/awk.exe"] = files["bin/gawk.exe"]
+    files["bin/type.exe"] = files["bin/cat.exe"]
     efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest, init_tree)
     directory(root, is_root=True)
     for sector in (RESERVED, RESERVED + FAT):
