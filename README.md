@@ -14,7 +14,7 @@ cmake --build cmake-build-debug --target bootdisk bootiso -j4
 
 ## Check EFS in QEMU
 
-Boot a copy of `efi64dos.img` without snapshot mode. Select the DOS prompt. Verify that `dir C:\` lists `KERNEL.EXE` and that `ls /bin` lists the bundled programs. Run `copy C:\AUTOEXEC.BAT C:\CHECK.TXT`, restart the same disk, then run `type C:\CHECK.TXT`. The ESP should contain only `EFI/BOOT/BOOTX64.EFI` and `blcfg.plist`. Stop the VM before using [efsfuse](https://github.com/EFI64-DOS/efs#mount-an-image-with-fuse).
+Boot a copy of `efi64dos.img` without snapshot mode. Select the DOS prompt. Verify that `dir C:\` lists `KERNEL.EXE` and that `ls /bin` lists the bundled programs. Run `copy C:\etc\runit\1 C:\CHECK.TXT`, restart the same disk, then run `type C:\CHECK.TXT`. The ESP should contain only `EFI/BOOT/BOOTX64.EFI` and `blcfg.plist`. Stop the VM before using [efsfuse](https://github.com/EFI64-DOS/efs#mount-an-image-with-fuse).
 
 The ISO exposes its embedded EFS volume as read-only `C:`. See the [installer guide](https://github.com/EFI64-DOS/system#install-efi64-dos) for a QEMU installation on a second disk.
 

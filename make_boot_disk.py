@@ -104,13 +104,17 @@ def busybox_paths():
     return paths
 
 
-def installation_list(paths, manifest):
+def init_paths(tree):
+    return [line.strip().strip('",') for line in (tree / "include/files.inc").read_text().splitlines() if line.strip()]
+
+
+def installation_list(paths, manifest, init_tree):
     """Resolve the media profile against the exact EFS names being packaged."""
     validate_text(paths[0], 253)
     lines = [paths[0]]
     seen = {paths[0].upper(), "/INSTALL.LST"}
-    lines.extend(["! BusyBox", "! /usr/bin/SETUP.EXE"])
-    for required in busybox_paths() + ["/usr/bin/SETUP.EXE"]:
+    lines.extend(["! BusyBox", "! runit", "! /usr/bin/SETUP.EXE"])
+    for required in busybox_paths() + init_paths(init_tree) + ["/usr/bin/SETUP.EXE"]:
         if required not in paths:
             raise ValueError(f"Missing system program {required}")
         seen.add(required.upper())
@@ -150,13 +154,16 @@ def installation_list(paths, manifest):
     return result
 
 
-def kernel_volume(tool, path, kernel, blocks, files, manifest=None):
+def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree):
     with tempfile.TemporaryDirectory() as tmp:
         image = Path(tmp) / "kernel.efs"
         source = Path(tmp) / "kernel"
         source.write_bytes(kernel)
         subprocess.run([tool, "mkfs", image, str(blocks), "256"], check=True)
         directories = ["/tmp", "/usr", "/usr/bin", "/usr/include", "/bin"]
+        directories.extend(["/etc","/etc/runit","/etc/service","/etc/service/tty1"])
+        if "usr/share/Chicago95.icn" in files:
+            directories.append("/usr/share")
         for directory in directories:
             subprocess.run([tool, "mkdir", image, directory], check=True)
         directory = ""
@@ -175,7 +182,7 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest=None):
             source.write_bytes(contents)
             subprocess.run([tool, "put", image, source, "/" + name], check=True)
             paths.append("/" + name)
-        source.write_bytes(installation_list(paths, manifest))
+        source.write_bytes(installation_list(paths, manifest, init_tree))
         subprocess.run([tool, "put", image, source, "/INSTALL.LST"], check=True)
         # The loaders pass this volume identifier to the kernel to select C:.
         with image.open("r+b") as f:
@@ -184,17 +191,18 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest=None):
         return image.read_bytes()
 
 
-def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, iso=False, efsctl="efsctl", apps=None, manifest=None, *, shell, setup):
+def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsctl="efsctl", apps=None, manifest=None, *, shell, setup, init_tree):
     if (len(loader) > RESERVED * SECTOR or loader[432:440] != b"EFI64BL1" or
             loader[510:516] != b"\x55\xaaE64S" or any(loader[3:90])):
         raise ValueError("Invalid BIOS loader")
     # The EFI El Torito catalog has a 16-bit sector count.
-    size = SIZE
+    # Leave 6 MiB for FAT16 and 25 MiB for EFS inside the 16-bit catalog limit.
+    size = 12288 if iso else SIZE
     disk = bytearray((START + size) * SECTOR)
     disk[:len(loader)] = loader
     pack_into("<B3sB3sII", disk, 446, 0x80, b"\x20\x21\0", 0xef,
               b"\xfe\xff\xff", START, size)
-    blocks = 3072 if iso else 8192
+    blocks = 6400 if iso else 8192
     pack_into("<B3sB3sII", disk, 462, 0, bytes(3), 0xea, bytes(3), START+size, blocks*8)
     volume = memoryview(disk)[START * SECTOR:]
     pack_into("<4sII", volume, 446, b"EFS1", size, blocks)
@@ -249,15 +257,20 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, autoexec=None, i
         return cluster
 
     root, path = boot_tree(efi, config)
-    files = {"AUTOEXEC.BAT": autoexec, "bin/HELLO.EXE": hello, "bin/SKETCH.EXE": sketch}
+    files = {"bin/HELLO.EXE": hello, "bin/SKETCH.EXE": sketch}
     files.update(dict.fromkeys((p[1:] for p in busybox_paths()), shell.read_bytes()))
+    for item in init_paths(init_tree):
+        if item.startswith("/etc/"):
+            files[item[1:]] = (init_tree / item[1:]).read_bytes()
     files["usr/bin/SETUP.EXE"] = setup.read_bytes()
     for app in apps or []:
         name = "bin/" + app.name if app.suffix.lower() == ".exe" else app.name
+        if app.name == "Chicago95.icn":
+            name = "usr/share/" + app.name
         if files.get(name) is not None:
             raise ValueError(f"Duplicate application {app.name}")
         files[name] = app.read_bytes()
-    efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest)
+    efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest, init_tree)
     directory(root, is_root=True)
     for sector in (RESERVED, RESERVED + FAT):
         volume[sector * SECTOR:(sector + FAT) * SECTOR] = fat
@@ -277,13 +290,13 @@ if __name__ == "__main__":
     parser.add_argument("--app", type=Path, action="append")
     parser.add_argument("--hello", type=Path)
     parser.add_argument("--sketch", type=Path)
-    parser.add_argument("--autoexec", type=Path)
+    parser.add_argument("--init-tree", type=Path, required=True)
     parser.add_argument("--iso", action="store_true")
     parser.add_argument("--efsctl", default="efsctl")
     args = parser.parse_args()
     image = build(*(p.read_bytes() for p in (args.loader, args.efi, args.kernel, args.config)),
                   hello=args.hello.read_bytes() if args.hello else None,
                   sketch=args.sketch.read_bytes() if args.sketch else None,
-                  autoexec=(args.autoexec.read_bytes() or None) if args.autoexec else None,
+                  init_tree=args.init_tree,
                   iso=args.iso, efsctl=args.efsctl, apps=args.app, manifest=args.manifest, shell=args.shell, setup=args.setup)
     args.output.write_bytes(image)
