@@ -149,7 +149,7 @@ def installation_list(paths, manifest, init_tree):
             raise ValueError(f"Missing installer input {path}")
         lines.append(line)
     result = ("\n".join(lines) + "\n").encode("ascii")
-    if len(lines) > 31 or len(result) > 4096 or any(len(line) > 255 for line in lines):
+    if len(lines) > 40 or len(result) > 4096 or any(len(line) > 255 for line in lines):
         raise ValueError("Installation list exceeds installer limits")
     return result
 
@@ -160,12 +160,15 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree):
         source = Path(tmp) / "kernel"
         source.write_bytes(kernel)
         subprocess.run([tool, "mkfs", image, str(blocks), "256"], check=True)
-        directories = ["/tmp", "/usr", "/usr/bin", "/usr/include", "/bin"]
+        directories = ["/tmp", "/usr", "/usr/bin", "/usr/include", "/usr/lib", "/usr/lib64", "/usr/local", "/usr/local/include",
+                       "/usr/local/lib", "/usr/local/lib64", "/bin"]
         directories.extend(["/etc","/etc/runit","/etc/service","/etc/service/tty1"])
         if "usr/share/Chicago95.icn" in files:
             directories.append("/usr/share")
         for directory in directories:
             subprocess.run([tool, "mkdir", image, directory], check=True)
+        for name in ("include", "lib", "lib64"):
+            subprocess.run([tool, "symlink", image, "usr/" + name, "/" + name], check=True)
         directory = ""
         for part in path[1:].split("/")[:-1]:
             directory += "/" + part
@@ -265,6 +268,10 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
     files["usr/bin/SETUP.EXE"] = setup.read_bytes()
     for app in apps or []:
         name = "bin/" + app.name if app.suffix.lower() == ".exe" else app.name
+        if app.suffix == ".h":
+            name = "usr/include/" + app.name
+        elif app.suffix == ".a":
+            name = "usr/lib64/" + app.name
         if app.name == "Chicago95.icn":
             name = "usr/share/" + app.name
         if files.get(name) is not None:
