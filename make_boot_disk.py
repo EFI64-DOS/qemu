@@ -155,7 +155,7 @@ def installation_list(paths, manifest, init_tree):
             raise ValueError(f"Missing installer input {path}")
         lines.append(line)
     result = ("\n".join(lines) + "\n").encode("ascii")
-    if len(lines) > 40 or len(result) > 4096 or any(len(line) > 255 for line in lines):
+    if len(lines) > 48 or len(result) > 4096 or any(len(line) > 255 for line in lines):
         raise ValueError("Installation list exceeds installer limits")
     return result
 
