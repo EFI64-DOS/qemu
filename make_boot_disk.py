@@ -110,6 +110,14 @@ def installation_list(paths, manifest, init_tree):
     validate_text(paths[0], 253)
     lines = [paths[0]]
     seen = {paths[0].upper(), "/INSTALL.LST"}
+    # Keep this explicit and before Userland. Older online updaters expand
+    # Userland using their own executable list and need the library first.
+    for path in ("/usr/lib64/libcommands1.dynll", "/usr/lib64/libpax1.dynll",
+                 "/bin/tar.exe", "/bin/pax.exe", "/bin/cpio.exe"):
+        if path not in paths:
+            raise ValueError(f"Missing system dependency {path}")
+        lines.append("! " + path)
+        seen.add(path.upper())
     lines.extend(["! Userland", "! runit", "! /usr/bin/SETUP.EXE"])
     for required in userland_paths() + init_paths(init_tree) + ["/usr/bin/SETUP.EXE"]:
         if required not in paths:
