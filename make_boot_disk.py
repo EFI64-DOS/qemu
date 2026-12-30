@@ -168,7 +168,7 @@ def installation_list(paths, manifest, init_tree):
     return result
 
 
-def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree, extra_tree):
+def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree, extra_tree, iso):
     with tempfile.TemporaryDirectory() as tmp:
         image = Path(tmp) / "kernel.efs"
         source = Path(tmp) / "kernel"
@@ -193,6 +193,11 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree, extra_
             if directory not in directories:
                 subprocess.run([tool, "mkdir", image, directory], check=True)
         subprocess.run([tool, "put", image, source, path], check=True)
+        # Only writable development images may enroll a first root password.
+        # The marker is never in INSTALL.LST or copied to installed systems.
+        if not iso:
+            source.write_bytes(b"developer console\n")
+            subprocess.run([tool, "put", image, source, "/etc/dev-enroll"], check=True)
         paths = [path]
         for name, contents in files.items():
             if contents is None:
@@ -244,7 +249,7 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
             raise ValueError("Extra guest files require a developer disk")
         blocks = 32768
     if not iso and any(app.name.upper() == "CC1.EXE" for app in apps or []):
-        blocks = 40960
+        blocks = 65536 if extra_tree else 40960
     if native_rust:
         if iso:
             raise ValueError("The native compiler requires a developer disk")
@@ -339,7 +344,7 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
                 files[lib.relative_to(native_rust).as_posix()] = lib.read_bytes()
     files["bin/awk.exe"] = files["bin/gawk.exe"]
     files["bin/type.exe"] = files["bin/cat.exe"]
-    efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest, init_tree, extra_tree)
+    efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest, init_tree, extra_tree, iso)
     directory(root, is_root=True)
     for sector in (RESERVED, RESERVED + FAT):
         volume[sector * SECTOR:(sector + FAT) * SECTOR] = fat
