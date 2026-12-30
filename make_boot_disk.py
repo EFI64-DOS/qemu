@@ -163,19 +163,20 @@ def installation_list(paths, manifest, init_tree):
             raise ValueError(f"Missing installer input {path}")
         lines.append(line)
     result = ("\n".join(lines) + "\n").encode("ascii")
-    if len(lines) > 64 or len(result) > 4096 or any(len(line) > 255 for line in lines):
+    if len(lines) > 80 or len(result) > 4096 or any(len(line) > 255 for line in lines):
         raise ValueError("Installation list exceeds installer limits")
     return result
 
 
-def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree):
+def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree, extra_tree):
     with tempfile.TemporaryDirectory() as tmp:
         image = Path(tmp) / "kernel.efs"
         source = Path(tmp) / "kernel"
         source.write_bytes(kernel)
-        subprocess.run([tool, "mkfs", image, str(blocks), "1024" if blocks >= 131072 else "256"], check=True)
+        subprocess.run([tool, "mkfs", image, str(blocks), "8192" if extra_tree else "1024" if blocks >= 131072 else "256"], check=True)
         directories = ["/tmp", "/usr", "/usr/bin", "/usr/include", "/usr/lib", "/usr/lib64", "/usr/local", "/usr/local/include",
                        "/usr/local/lib", "/usr/local/lib64", "/bin"]
+        directories.extend(["/usr/lib/pkgconfig", "/usr/include/pkgconf", "/usr/include/pkgconf/libpkgconf"])
         directories.extend(["/etc","/etc/ssl","/etc/ssl/certs","/etc/runit","/etc/service","/etc/service/tty1"])
         if any(name.startswith("usr/share/") for name in files):
             directories.append("/usr/share")
@@ -204,6 +205,19 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree):
             paths.append("/" + name)
         source.write_bytes(installation_list(paths, manifest, init_tree))
         subprocess.run([tool, "put", image, source, "/INSTALL.LST"], check=True)
+        # Development tools are outside the install manifest.
+        if extra_tree:
+            existing = {d.lower() for d in directories + paths}
+            for entry in sorted(extra_tree.rglob("*")):
+                dest = "/" + entry.relative_to(extra_tree).as_posix()
+                if entry.is_dir():
+                    if dest.lower() not in existing:
+                        subprocess.run([tool, "mkdir", image, dest], check=True)
+                elif dest.lower() in existing:
+                    raise ValueError(f"Duplicate development file {dest}")
+                else:
+                    subprocess.run([tool, "put", image, entry, dest], check=True)
+                existing.add(dest.lower())
         # The loaders pass this volume identifier to the kernel to select C:.
         with image.open("r+b") as f:
             f.seek(64)
@@ -211,7 +225,7 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree):
         return image.read_bytes()
 
 
-def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsctl="efsctl", apps=None, manifest=None, *, shell, setup, init_tree, native_rust=None):
+def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsctl="efsctl", apps=None, manifest=None, *, shell, setup, init_tree, native_rust=None, extra_tree=None):
     if (len(loader) > RESERVED * SECTOR or loader[432:440] != b"EFI64BL1" or
             loader[510:516] != b"\x55\xaaE64S" or any(loader[3:90])):
         raise ValueError("Invalid BIOS loader")
@@ -225,6 +239,10 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
               b"\xfe\xff\xff", START, size)
     # CC1 alone exceeds the usual 32 MiB developer EFS partition.
     blocks = (0xffff - size) // 8 if iso else 8192
+    if extra_tree:
+        if iso:
+            raise ValueError("Extra guest files require a developer disk")
+        blocks = 32768
     if not iso and any(app.name.upper() == "CC1.EXE" for app in apps or []):
         blocks = 40960
     if native_rust:
@@ -293,11 +311,15 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
     files["usr/bin/SETUP.EXE"] = setup.read_bytes()
     for app in apps or []:
         name = "bin/" + app.name if app.suffix.lower() == ".exe" else app.name
-        if app.suffix == ".h":
+        if app.suffix == ".pc":
+            name = "usr/lib/pkgconfig/" + app.name
+        elif app.suffix == ".h" and app.parent.name == "libpkgconf":
+            name = "usr/include/pkgconf/libpkgconf/" + app.name
+        elif app.suffix == ".h":
             name = "usr/include/" + app.name
         elif app.suffix in (".a", ".dynll", ".so"):
             name = "usr/lib64/" + app.name
-        if app.name in ("git.exe", "git-remote-https.exe"):
+        if app.name in ("git.exe", "git-remote-https.exe", "pkgconf.exe", "pkg-config.exe"):
             name = "usr/bin/" + app.name
         if app.name == "ca-certificates.crt":
             name = "etc/ssl/certs/" + app.name
@@ -317,7 +339,7 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
                 files[lib.relative_to(native_rust).as_posix()] = lib.read_bytes()
     files["bin/awk.exe"] = files["bin/gawk.exe"]
     files["bin/type.exe"] = files["bin/cat.exe"]
-    efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest, init_tree)
+    efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest, init_tree, extra_tree)
     directory(root, is_root=True)
     for sector in (RESERVED, RESERVED + FAT):
         volume[sector * SECTOR:(sector + FAT) * SECTOR] = fat
@@ -335,6 +357,7 @@ if __name__ == "__main__":
     parser.add_argument("--shell", type=Path, required=True)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--app", type=Path, action="append")
+    parser.add_argument("--extra-tree", type=Path)
     parser.add_argument("--native-rust", type=Path)
     parser.add_argument("--hello", type=Path)
     parser.add_argument("--sketch", type=Path)
@@ -345,6 +368,6 @@ if __name__ == "__main__":
     image = build(*(p.read_bytes() for p in (args.loader, args.efi, args.kernel, args.config)),
                   hello=args.hello.read_bytes() if args.hello else None,
                   sketch=args.sketch.read_bytes() if args.sketch else None,
-                  init_tree=args.init_tree, native_rust=args.native_rust,
+                  init_tree=args.init_tree, native_rust=args.native_rust, extra_tree=args.extra_tree,
                   iso=args.iso, efsctl=args.efsctl, apps=args.app, manifest=args.manifest, shell=args.shell, setup=args.setup)
     args.output.write_bytes(image)
