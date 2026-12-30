@@ -163,7 +163,7 @@ def installation_list(paths, manifest, init_tree):
             raise ValueError(f"Missing installer input {path}")
         lines.append(line)
     result = ("\n".join(lines) + "\n").encode("ascii")
-    if len(lines) > 48 or len(result) > 4096 or any(len(line) > 255 for line in lines):
+    if len(lines) > 64 or len(result) > 4096 or any(len(line) > 255 for line in lines):
         raise ValueError("Installation list exceeds installer limits")
     return result
 
@@ -173,12 +173,15 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree):
         image = Path(tmp) / "kernel.efs"
         source = Path(tmp) / "kernel"
         source.write_bytes(kernel)
-        subprocess.run([tool, "mkfs", image, str(blocks), "256"], check=True)
+        subprocess.run([tool, "mkfs", image, str(blocks), "1024" if blocks >= 131072 else "256"], check=True)
         directories = ["/tmp", "/usr", "/usr/bin", "/usr/include", "/usr/lib", "/usr/lib64", "/usr/local", "/usr/local/include",
                        "/usr/local/lib", "/usr/local/lib64", "/bin"]
         directories.extend(["/etc","/etc/ssl","/etc/ssl/certs","/etc/runit","/etc/service","/etc/service/tty1"])
         if any(name.startswith("usr/share/") for name in files):
             directories.append("/usr/share")
+        if "usr/bin/rustc.exe" in files:
+            directories.extend(["/usr/lib/rustlib", "/usr/lib/rustlib/x86_64-unknown-efi64dos",
+                                "/usr/lib/rustlib/x86_64-unknown-efi64dos/lib"])
         for directory in directories:
             subprocess.run([tool, "mkdir", image, directory], check=True)
         for name in ("include", "lib", "lib64"):
@@ -208,7 +211,7 @@ def kernel_volume(tool, path, kernel, blocks, files, manifest, init_tree):
         return image.read_bytes()
 
 
-def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsctl="efsctl", apps=None, manifest=None, *, shell, setup, init_tree):
+def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsctl="efsctl", apps=None, manifest=None, *, shell, setup, init_tree, native_rust=None):
     if (len(loader) > RESERVED * SECTOR or loader[432:440] != b"EFI64BL1" or
             loader[510:516] != b"\x55\xaaE64S" or any(loader[3:90])):
         raise ValueError("Invalid BIOS loader")
@@ -223,7 +226,11 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
     # CC1 alone exceeds the usual 32 MiB developer EFS partition.
     blocks = (0xffff - size) // 8 if iso else 8192
     if not iso and any(app.name.upper() == "CC1.EXE" for app in apps or []):
-        blocks = 24576
+        blocks = 40960
+    if native_rust:
+        if iso:
+            raise ValueError("The native compiler requires a developer disk")
+        blocks = 131072
     pack_into("<B3sB3sII", disk, 462, 0, bytes(3), 0xea, bytes(3), START+size, blocks*8)
     volume = memoryview(disk)[START * SECTOR:]
     pack_into("<4sII", volume, 446, b"EFS1", size, blocks)
@@ -290,13 +297,24 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
             name = "usr/include/" + app.name
         elif app.suffix in (".a", ".dynll", ".so"):
             name = "usr/lib64/" + app.name
+        if app.name in ("git.exe", "git-remote-https.exe"):
+            name = "usr/bin/" + app.name
         if app.name == "ca-certificates.crt":
             name = "etc/ssl/certs/" + app.name
-        if app.name in ("Chicago95.icn", "SDK-LICENSE.txt"):
+        if app.suffix.lower() == ".kd":
+            name = "usr/lib/" + app.name
+        if app.name in ("Chicago95.icn", "SDK-LICENSE.txt", "NASM-LICENSE.txt", "RUST-LICENSE.txt", "GIT-LICENSE.txt"):
             name = "usr/share/" + app.name
         if files.get(name) is not None:
             raise ValueError(f"Duplicate application {app.name}")
         files[name] = app.read_bytes()
+    if native_rust:
+        for name in ("rustc.exe", "cargo.exe", "efi64dos-rust-link.exe"):
+            files["usr/bin/" + name] = (native_rust / "usr/bin" / name).read_bytes()
+        libs = native_rust / "usr/lib/rustlib/x86_64-unknown-efi64dos"
+        for lib in sorted(libs.rglob("*")):
+            if lib.is_file() and lib.suffix in (".obj", ".a", ".rlib", ".rmeta", ".json"):
+                files[lib.relative_to(native_rust).as_posix()] = lib.read_bytes()
     files["bin/awk.exe"] = files["bin/gawk.exe"]
     files["bin/type.exe"] = files["bin/cat.exe"]
     efs = kernel_volume(efsctl, path, kernel, blocks, files, manifest, init_tree)
@@ -317,6 +335,7 @@ if __name__ == "__main__":
     parser.add_argument("--shell", type=Path, required=True)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--app", type=Path, action="append")
+    parser.add_argument("--native-rust", type=Path)
     parser.add_argument("--hello", type=Path)
     parser.add_argument("--sketch", type=Path)
     parser.add_argument("--init-tree", type=Path, required=True)
@@ -326,6 +345,6 @@ if __name__ == "__main__":
     image = build(*(p.read_bytes() for p in (args.loader, args.efi, args.kernel, args.config)),
                   hello=args.hello.read_bytes() if args.hello else None,
                   sketch=args.sketch.read_bytes() if args.sketch else None,
-                  init_tree=args.init_tree,
+                  init_tree=args.init_tree, native_rust=args.native_rust,
                   iso=args.iso, efsctl=args.efsctl, apps=args.app, manifest=args.manifest, shell=args.shell, setup=args.setup)
     args.output.write_bytes(image)
