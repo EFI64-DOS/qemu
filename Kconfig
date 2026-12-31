@@ -1,0 +1,6 @@
+config IMAGE_ALIASES
+    bool "Share storage for duplicate command aliases"
+    default y if MINIMAL
+    help
+      Use EFS hard links for identical programs, including Bash and sh.
+      An in-place write to one name affects all names of that inode.
