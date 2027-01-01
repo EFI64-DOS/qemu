@@ -384,7 +384,7 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
             name = "usr/include/" + app.name
         elif app.suffix in (".a", ".dynll", ".so"):
             name = "usr/lib64/" + app.name
-        if app.name in (usr_bin or ()) or app.name in ("git.exe", "git-remote-https.exe", "pkgconf.exe", "pkg-config.exe"):
+        if app.name in (usr_bin or ()) or app.name in ("git.exe", "git-remote-http.exe", "git-remote-https.exe", "pkgconf.exe", "pkg-config.exe"):
             name = "usr/bin/" + app.name
         if app.name == "ca-certificates.crt":
             name = "etc/ssl/certs/" + app.name
