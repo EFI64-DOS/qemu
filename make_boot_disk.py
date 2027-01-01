@@ -168,7 +168,7 @@ def installation_list(paths, manifest, init_tree):
             raise ValueError(f"Missing installer input {path}")
         lines.append(line)
     result = ("\n".join(lines) + "\n").encode("ascii")
-    if len(lines) > 80 or len(result) > 4096 or any(len(line) > 255 for line in lines):
+    if len(lines) > 96 or len(result) > 4096 or any(len(line) > 255 for line in lines):
         raise ValueError("Installation list exceeds installer limits")
     return result
 
@@ -390,7 +390,7 @@ def build(loader, efi, kernel, config, hello=None, sketch=None, iso=False, efsct
             name = "etc/ssl/certs/" + app.name
         if app.suffix.lower() == ".kd":
             name = "usr/lib/" + app.name
-        if app.name in ("Chicago95.icn", "SDK-LICENSE.txt", "NASM-LICENSE.txt", "RUST-LICENSE.txt", "GIT-LICENSE.txt"):
+        if app.name in ("Chicago95.icn", "SDK-LICENSE.txt", "NASM-LICENSE.txt", "RUST-LICENSE.txt", "GIT-LICENSE.txt", "EPKG-LICENSE.txt"):
             name = "usr/share/" + app.name
         if files.get(name) is not None:
             raise ValueError(f"Duplicate application {app.name}")
